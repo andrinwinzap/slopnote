@@ -11,6 +11,8 @@ mod imp {
     #[template(resource = "/com/github/flxzt/rnote/ui/sidebar.ui")]
     pub(crate) struct RnSidebar {
         #[template_child]
+        pub(crate) toolbar_view: TemplateChild<adw::ToolbarView>,
+        #[template_child]
         pub(crate) headerbar: TemplateChild<adw::HeaderBar>,
         #[template_child]
         pub(crate) left_close_button: TemplateChild<Button>,
@@ -72,6 +74,10 @@ impl Default for RnSidebar {
 impl RnSidebar {
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    pub(crate) fn toolbar_view(&self) -> adw::ToolbarView {
+        self.imp().toolbar_view.get()
     }
 
     pub(crate) fn headerbar(&self) -> adw::HeaderBar {

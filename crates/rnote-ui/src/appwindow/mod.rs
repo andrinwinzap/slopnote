@@ -283,11 +283,12 @@ impl RnAppWindow {
                 .is_active()
     }
 
-    /// Hides the header bar and the tab bar while fullscreen when that is set, shows them otherwise
-    /// and while the pointer brought them back at the top edge.
+    /// Hides the header bars, of the window and of the sidebar, and the tab bar while fullscreen when
+    /// that is set, shows them otherwise and while the pointer brought them back at the top edge.
     pub(crate) fn update_header_visibility(&self) {
         let hide = self.header_hidden_in_fullscreen() && !self.imp().header_edge_revealed.get();
         self.imp().main_toolbar_view.set_reveal_top_bars(!hide);
+        self.sidebar().toolbar_view().set_reveal_top_bars(!hide);
         self.imp().tabbar.set_visible(!hide);
     }
 
@@ -349,7 +350,7 @@ impl RnAppWindow {
                     imp.header_edge_revealed.set(true);
                 } else if revealed
                     && y > header_bottom(&appwindow) + MARGIN
-                    && !menu_open(appwindow.main_header().upcast_ref())
+                    && !appwindow.header_menu_open()
                 {
                     imp.header_edge_revealed.set(false);
                 } else {
@@ -379,7 +380,7 @@ impl RnAppWindow {
                 }
                 if imp.header_edge_revealed.get()
                     && y > header_bottom(&appwindow) + MARGIN
-                    && !menu_open(appwindow.main_header().upcast_ref())
+                    && !appwindow.header_menu_open()
                 {
                     imp.header_edge_revealed.set(false);
                     appwindow.update_header_visibility();
@@ -404,6 +405,12 @@ impl RnAppWindow {
             appwindow.imp().header_edge_revealed.set(false);
             appwindow.update_header_visibility();
         });
+    }
+
+    /// Whether a menu of the window's or the sidebar's header bar is open.
+    fn header_menu_open(&self) -> bool {
+        menu_open(self.main_header().upcast_ref())
+            || menu_open(self.sidebar().headerbar().upcast_ref())
     }
 
     pub(crate) fn main_header(&self) -> RnMainHeader {
