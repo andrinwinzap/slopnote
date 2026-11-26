@@ -62,7 +62,7 @@ mod imp {
             self.parent_activate();
 
             // init and show a new window
-            self.new_appwindow_init_show(None);
+            self.new_appwindow_init_show(None, true);
         }
 
         fn open(&self, files: &[gio::File], hint: &str) {
@@ -84,7 +84,7 @@ mod imp {
                     ));
                 }
             } else {
-                self.new_appwindow_init_show(input_file);
+                self.new_appwindow_init_show(input_file, true);
             }
         }
     }
@@ -131,8 +131,11 @@ mod imp {
             RnPenPicker::static_type();
         }
 
-        /// Initializes and shows a new app window
-        pub(crate) fn new_appwindow_init_show(&self, input_file: Option<gio::File>) {
+        /// Initializes and shows a new app window.
+        ///
+        /// `starting` is true when the app is started or its icon is activated, which reopens the
+        /// tabs of the last session when enabled. Not for a window that is asked for in the app.
+        pub(crate) fn new_appwindow_init_show(&self, input_file: Option<gio::File>, starting: bool) {
             let appwindow = RnAppWindow::new(self.obj().upcast_ref::<gtk4::Application>());
             appwindow.init(true);
             // create a window group for each app window
@@ -144,8 +147,7 @@ mod imp {
 
             appwindow.present();
 
-            // The tabs of the last session are reopened in the first window only.
-            let restore_tabs = self.obj().windows().len() == 1
+            let restore_tabs = starting
                 && self
                     .obj()
                     .app_settings()
@@ -240,7 +242,7 @@ impl RnApp {
     }
 
     pub(crate) fn new_appwindow_init_show(&self) {
-        self.imp().new_appwindow_init_show(None);
+        self.imp().new_appwindow_init_show(None, false);
     }
 
     pub(crate) fn new_appwindow_init_return_tab(&self) -> adw::TabView {

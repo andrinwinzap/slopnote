@@ -906,19 +906,31 @@ impl RnAppWindow {
     }
 
     /// Reopens the files that were open in tabs when the app was last closed.
-    /// Files that no longer exist are skipped.
+    /// Files that no longer exist or are open in another window are skipped.
     pub(crate) async fn restore_last_session_tabs(&self) {
         let Some(settings) = self.app().app_settings() else {
             return;
         };
         let paths = settings.strv("last-session-tabs");
         let selected_index = settings.uint("last-session-selected-tab") as usize;
+        let open_elsewhere = self
+            .app()
+            .windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<RnAppWindow>().ok())
+            .filter(|window| window != self)
+            .flat_map(|window| window.get_all_tabs())
+            .filter_map(|wrapper| wrapper.canvas().output_file()?.path())
+            .collect::<Vec<_>>();
         let mut selected = None;
         for (i, path) in paths.iter().enumerate() {
             let file = gio::File::for_path(path.as_str());
-            if !file.query_exists(None::<&gio::Cancellable>) {
+            if !file.query_exists(None::<&gio::Cancellable>)
+                || file.path().is_some_and(|path| open_elsewhere.contains(&path))
+            {
                 continue;
             }
+            debug!("Reopening '{path}' from the last session");
             let wrapper = self.open_file_w_dialogs(file, None, true).await;
             if i == selected_index {
                 selected = wrapper;
