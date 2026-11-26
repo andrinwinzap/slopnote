@@ -232,7 +232,6 @@ impl Engine {
         use crate::engine_view;
         use crate::{drawable::DrawableOnDoc, ext::GrapheneRectExt};
         use gtk4::{graphene, prelude::*};
-        use rnote_compose::ext::DAffine2Ext;
 
         let doc_bounds = self.document.bounds();
         let viewport = self.camera.viewport();
@@ -295,37 +294,7 @@ impl Engine {
         // The ruler is drawn here instead of with the pens, because the pens are clamped to the
         // camera viewport, which in the bounded layouts is only as large as the document - the
         // ruler would be cut off outside the page.
-        //
-        // What it is drawn on covers the whole screen, and is painted and uploaded with every frame,
-        // so it is left out altogether while the ruler is hidden: while writing, a frame is drawn
-        // for every movement of the pen.
-        if self
-            .config
-            .read()
-            .pens_config
-            .brush_config
-            .ruler_config
-            .visible
-        {
-            let visible_doc = self
-                .camera
-                .transform()
-                .inverse()
-                .transform_aabb(visible_bounds);
-
-            snapshot.save();
-            let cairo_cx = snapshot.append_cairo(&graphene::Rect::from_p2d_aabb(visible_bounds));
-            let mut piet_cx = piet_cairo::CairoRenderContext::new(&cairo_cx);
-            piet_cx.transform(self.camera.transform().to_kurbo());
-            crate::pens::ruler::draw_ruler_on_doc(
-                &mut piet_cx,
-                &self.config.read().pens_config.brush_config.ruler_config,
-                visible_doc,
-                crate::pens::pensconfig::rulerconfig::RulerView::from_camera(&self.camera),
-                &self.document.config.background.color,
-            )?;
-            snapshot.restore();
-        }
+        self.draw_ruler_to_gtk_snapshot(snapshot, visible_bounds)?;
 
         self.penholder
             .draw_on_doc_to_gtk_snapshot(snapshot, &engine_view!(self))?;
@@ -339,6 +308,113 @@ impl Engine {
             visual_debug::draw_statistics_to_gtk_snapshot(snapshot, self, surface_bounds)?;
         }
 
+        Ok(())
+    }
+
+    /// Draws the ruler over `visible_bounds`, in surface coordinates.
+    ///
+    /// The ruler stays put on screen when the view pans or zooms. While it is moved or turned it is
+    /// drawn as it is, and once it holds still its image is kept: an image that stays the same is
+    /// uploaded only once, while drawing it anew for every frame made writing next to the ruler
+    /// lag.
+    #[cfg(feature = "ui")]
+    fn draw_ruler_to_gtk_snapshot(
+        &self,
+        snapshot: &gtk4::Snapshot,
+        visible_bounds: p2d::bounding_volume::Aabb,
+    ) -> anyhow::Result<()> {
+        use crate::ext::GrapheneRectExt;
+        use crate::pens::pensconfig::rulerconfig::{RulerConfig, RulerView};
+        use gtk4::{graphene, prelude::*};
+        use rnote_compose::ext::DAffine2Ext;
+
+        let config = self.config.read();
+        let ruler = &config.pens_config.brush_config.ruler_config;
+        if !ruler.visible {
+            self.ruler_texture.replace(None);
+            return Ok(());
+        }
+        let scale = self.camera.scale_factor();
+        let background = self.document.config.background.color;
+        let origin = self.camera.surface_origin();
+        let key = vec![
+            ruler.angle,
+            ruler.anchor.x,
+            ruler.anchor.y,
+            ruler.dial_pos.x,
+            ruler.dial_pos.y,
+            f64::from(u8::from(ruler.show_dial)),
+            ruler.body_half_width,
+            ruler.tick_spacing,
+            ruler.body_opacity,
+            origin.x,
+            origin.y,
+            self.camera.rotation(),
+            visible_bounds.mins.x,
+            visible_bounds.mins.y,
+            visible_bounds.maxs.x,
+            visible_bounds.maxs.y,
+            f64::from(u8::from(RulerConfig::dark_mode_for_background(&background))),
+            scale,
+        ];
+        let rect = graphene::Rect::from_p2d_aabb(visible_bounds);
+        let draw = |cairo_cx: &gtk4::cairo::Context| -> anyhow::Result<()> {
+            let mut piet_cx = piet_cairo::CairoRenderContext::new(cairo_cx);
+            piet::RenderContext::transform(&mut piet_cx, self.camera.transform().to_kurbo());
+            crate::pens::ruler::draw_ruler_on_doc(
+                &mut piet_cx,
+                ruler,
+                self.camera
+                    .transform()
+                    .inverse()
+                    .transform_aabb(visible_bounds),
+                RulerView::from_camera(&self.camera),
+                &background,
+            )?;
+            piet::RenderContext::finish(&mut piet_cx).map_err(|e| anyhow::anyhow!("{e:?}"))
+        };
+
+        let mut cache = self.ruler_texture.borrow_mut();
+        let held_still = cache
+            .as_ref()
+            .is_some_and(|(cached_key, _)| *cached_key == key);
+        if !held_still {
+            // Moving: drawn directly, and its image is made once it holds still.
+            *cache = Some((key, None));
+            let cairo_cx = snapshot.append_cairo(&rect);
+            return draw(&cairo_cx);
+        }
+        let Some((_, texture)) = cache.as_mut() else {
+            return Ok(());
+        };
+        if texture.is_none() {
+            let extents = visible_bounds.extents() * scale;
+            let (width, height) = (extents.x.ceil() as i32, extents.y.ceil() as i32);
+            if width <= 0 || height <= 0 {
+                return Ok(());
+            }
+            let mut surface =
+                gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, width, height)?;
+            {
+                let cairo_cx = gtk4::cairo::Context::new(&surface)?;
+                cairo_cx.scale(scale, scale);
+                cairo_cx.translate(-visible_bounds.mins.x, -visible_bounds.mins.y);
+                draw(&cairo_cx)?;
+            }
+            surface.flush();
+            let stride = surface.stride() as usize;
+            let data = gtk4::glib::Bytes::from(&*surface.data()?);
+            *texture = Some(gtk4::gdk::MemoryTexture::new(
+                width,
+                height,
+                gtk4::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+                &data,
+                stride,
+            ));
+        }
+        if let Some(texture) = texture.as_ref() {
+            snapshot.append_texture(texture, &rect);
+        }
         Ok(())
     }
 

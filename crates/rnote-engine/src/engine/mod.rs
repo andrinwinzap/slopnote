@@ -217,6 +217,12 @@ pub struct Engine {
     #[cfg(feature = "ui")]
     #[serde(skip)]
     background_rendernodes: Vec<gtk4::gsk::RenderNode>,
+    /// What the ruler was last drawn for, and its image once it held still for a frame. It is the
+    /// same until the ruler or the window changes, and a texture that stays the same is only
+    /// uploaded once.
+    #[cfg(feature = "ui")]
+    #[serde(skip)]
+    ruler_texture: std::cell::RefCell<Option<(Vec<f64>, Option<gtk4::gdk::MemoryTexture>)>>,
     // Origin indicator rendering
     #[serde(skip)]
     origin_indicator_image: Option<Image>,
@@ -263,6 +269,8 @@ impl Default for Engine {
             background_tile_texture: None,
             #[cfg(feature = "ui")]
             background_rendernodes: Vec::default(),
+            #[cfg(feature = "ui")]
+            ruler_texture: std::cell::RefCell::new(None),
             origin_indicator_image: None,
             #[cfg(feature = "ui")]
             origin_indicator_rendernode: None,
