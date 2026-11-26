@@ -8,7 +8,9 @@ use piet::TextLayoutBuilder as _;
 use rnote_compose::Style;
 use rnote_compose::Transformable;
 use rnote_compose::ext::AabbExt;
-use rnote_compose::shapes::Line;
+use kurbo::{ParamCurve, ParamCurveArclen};
+use rnote_compose::ext::Vector2Ext;
+use rnote_compose::shapes::{Arrow, CubicBezier, Line, Polyline, QuadraticBezier};
 use rnote_compose::shapes::Shape;
 use rnote_compose::shapes::Shapeable;
 use rnote_compose::style::Composer;
@@ -446,6 +448,17 @@ impl AxisEnd {
     }
 }
 
+/// What the eraser that only removes what it covers did to a shape.
+#[derive(Debug, Clone)]
+pub(crate) enum ShapeErase {
+    /// The eraser does not touch the shape.
+    Miss,
+    /// The shape can only be erased as a whole.
+    Whole,
+    /// The pieces of the shape that are left, which can be none.
+    Parts(Vec<ShapeStroke>),
+}
+
 /// What erasing at a place did to a coordinate system axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AxisErase {
@@ -632,6 +645,172 @@ impl ShapeStroke {
         } else {
             Some(AxisErase::Miss)
         }
+    }
+}
+
+impl ShapeStroke {
+    /// The distance between the points where the outline is tested against the eraser.
+    const ERASE_STEP: f64 = 0.5;
+
+    /// Removes the parts of the shape that the eraser covers.
+    ///
+    /// Filled shapes and coordinate system axes are erased as a whole.
+    pub(crate) fn erase_parts(&self, eraser_bounds: Aabb) -> ShapeErase {
+        let hit_bounds = eraser_bounds.loosened(self.style.stroke_width() * 0.5);
+        if !self
+            .shape_hitboxes()
+            .iter()
+            .any(|hitbox| hit_bounds.intersects(hitbox))
+        {
+            return ShapeErase::Miss;
+        }
+        if self.axis_ticks.is_some() || self.axis_end.is_some() || self.style.fill_color().is_some()
+        {
+            return ShapeErase::Whole;
+        }
+
+        let line = |start: Vector2, end: Vector2| {
+            kurbo::PathSeg::Line(kurbo::Line::new(
+                start.to_kurbo_point(),
+                end.to_kurbo_point(),
+            ))
+        };
+        // The arrow head stays with the tip, only the shaft is cut.
+        let segs: Vec<kurbo::PathSeg> = match &self.shape {
+            Shape::Line(l) => vec![line(l.start, l.end)],
+            Shape::Arrow(a) => vec![line(a.start, a.tip)],
+            Shape::QuadraticBezier(q) => vec![kurbo::PathSeg::Quad(kurbo::QuadBez::new(
+                q.start.to_kurbo_point(),
+                q.cp.to_kurbo_point(),
+                q.end.to_kurbo_point(),
+            ))],
+            Shape::CubicBezier(c) => vec![kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+                c.start.to_kurbo_point(),
+                c.cp1.to_kurbo_point(),
+                c.cp2.to_kurbo_point(),
+                c.end.to_kurbo_point(),
+            ))],
+            shape => shape.outline_path().segments().collect(),
+        };
+        let closed = matches!(
+            self.shape,
+            Shape::Rectangle(_) | Shape::Ellipse(_) | Shape::Polygon(_)
+        );
+
+        // Walk along the outline and collect the runs that the eraser leaves,
+        // each as a list of (segment, t start, t end).
+        let mut runs: Vec<Vec<(usize, f64, f64)>> = vec![];
+        let mut current: Vec<(usize, f64, f64)> = vec![];
+        let mut any_erased = false;
+        let mut first_kept = None;
+        let mut last_kept = false;
+        for (i, seg) in segs.iter().enumerate() {
+            let n = ((seg.arclen(0.1) / Self::ERASE_STEP).ceil() as usize).max(1);
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                let p = seg.eval(t);
+                let kept = !(p.x >= hit_bounds.mins[0]
+                    && p.x <= hit_bounds.maxs[0]
+                    && p.y >= hit_bounds.mins[1]
+                    && p.y <= hit_bounds.maxs[1]);
+                first_kept.get_or_insert(kept);
+                last_kept = kept;
+                if kept {
+                    match current.last_mut() {
+                        Some((seg_i, _, t_end)) if *seg_i == i => *t_end = t,
+                        _ => current.push((i, t, t)),
+                    }
+                } else {
+                    any_erased = true;
+                    if !current.is_empty() {
+                        runs.push(std::mem::take(&mut current));
+                    }
+                }
+            }
+        }
+        if !any_erased {
+            return ShapeErase::Miss;
+        }
+        if !current.is_empty() {
+            runs.push(current);
+        }
+        // On a closed outline, the run through the start continues the last one
+        if closed && first_kept == Some(true) && last_kept && runs.len() > 1 {
+            let first = runs.remove(0);
+            runs.last_mut().unwrap().extend(first);
+        }
+
+        let pieces = runs
+            .into_iter()
+            .filter(|run| {
+                run.iter()
+                    .map(|(i, t0, t1)| (t1 - t0) * segs[*i].arclen(0.1))
+                    .sum::<f64>()
+                    >= Self::ERASE_STEP
+            })
+            .filter_map(|run| {
+                let shape = self.piece_shape(&segs, &run)?;
+                Some(ShapeStroke::new(shape, self.style.clone()))
+            })
+            .collect();
+        ShapeErase::Parts(pieces)
+    }
+
+    /// The shape of the part of the outline along the run.
+    fn piece_shape(&self, segs: &[kurbo::PathSeg], run: &[(usize, f64, f64)]) -> Option<Shape> {
+        let v = |p: kurbo::Point| Vector2::new(p.x, p.y);
+        let &(first_i, first_t0, _) = run.first()?;
+        let &(last_i, _, last_t1) = run.last()?;
+        let start = v(segs[first_i].eval(first_t0));
+        let end = v(segs[last_i].eval(last_t1));
+        let shape = match (&self.shape, run) {
+            (Shape::Arrow(_), _) if last_t1 >= 1.0 => Shape::Arrow(Arrow::new(start, end)),
+            (Shape::Line(_) | Shape::Arrow(_), _) => Shape::Line(Line::new(start, end)),
+            (Shape::QuadraticBezier(_) | Shape::CubicBezier(_), [(i, t0, t1)]) => {
+                match segs[*i].subsegment(*t0..*t1) {
+                    kurbo::PathSeg::Quad(q) => Shape::QuadraticBezier(QuadraticBezier {
+                        start: v(q.p0),
+                        cp: v(q.p1),
+                        end: v(q.p2),
+                    }),
+                    kurbo::PathSeg::Cubic(c) => Shape::CubicBezier(CubicBezier {
+                        start: v(c.p0),
+                        cp1: v(c.p1),
+                        cp2: v(c.p2),
+                        end: v(c.p3),
+                    }),
+                    kurbo::PathSeg::Line(l) => Shape::Line(Line::new(v(l.p0), v(l.p1))),
+                }
+            }
+            _ => {
+                let mut points: Vec<Vector2> = vec![start];
+                for (i, t0, t1) in run {
+                    let sub = segs[*i].subsegment(*t0..*t1);
+                    match sub {
+                        kurbo::PathSeg::Line(l) => points.push(v(l.p1)),
+                        curve => {
+                            let mut path = kurbo::BezPath::new();
+                            path.move_to(curve.start());
+                            path.push(curve.as_path_el());
+                            kurbo::flatten(path, 0.05, |el| {
+                                if let kurbo::PathEl::LineTo(p) = el {
+                                    points.push(v(p));
+                                }
+                            });
+                        }
+                    }
+                }
+                points.dedup_by(|a, b| (*a - *b).length() < 1e-6);
+                let mut points = points.into_iter();
+                let start = points.next()?;
+                let path: Vec<Vector2> = points.collect();
+                if path.is_empty() {
+                    return None;
+                }
+                Shape::Polyline(Polyline { start, path })
+            }
+        };
+        Some(shape)
     }
 }
 

@@ -13,7 +13,7 @@ pub use bitmapimage::BitmapImage;
 pub use brushstroke::BrushStroke;
 pub use content::Content;
 pub use resize::Resize;
-pub(crate) use shapestroke::AxisErase;
+pub(crate) use shapestroke::{AxisErase, ShapeErase};
 pub use shapestroke::{AxisEnd, AxisTicks, AxisTicksStyle, ShapeStroke};
 pub use stroke::Stroke;
 pub use textstroke::TextStroke;

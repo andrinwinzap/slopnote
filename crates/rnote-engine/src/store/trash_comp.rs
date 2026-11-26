@@ -2,7 +2,7 @@
 use super::chrono_comp::StrokeLayer;
 use super::{StrokeKey, StrokeStore};
 use crate::WidgetFlags;
-use crate::strokes::{AxisErase, BrushStroke, Stroke};
+use crate::strokes::{AxisErase, BrushStroke, ShapeErase, Stroke};
 use p2d::bounding_volume::{Aabb, BoundingVolume};
 use rnote_compose::PenPath;
 use rnote_compose::shapes::Shapeable;
@@ -389,11 +389,24 @@ impl StrokeStore {
                             }
                         }
                     }
-                    Stroke::ShapeStroke(_) => {
+                    Stroke::ShapeStroke(shapestroke) => {
                         if eraser_bounds.intersects(&stroke_bounds) {
-                            for hitbox_elem in stroke.hitboxes().iter() {
-                                if eraser_bounds.intersects(hitbox_elem) {
+                            match shapestroke.erase_parts(eraser_bounds) {
+                                ShapeErase::Miss => {}
+                                ShapeErase::Whole => {
                                     trash_current_stroke = true;
+                                    modified_keys.push(key);
+                                }
+                                ShapeErase::Parts(pieces) => {
+                                    let mut pieces = pieces.into_iter();
+                                    // The first piece stays in the original stroke
+                                    match pieces.next() {
+                                        Some(first) => *shapestroke = first,
+                                        None => trash_current_stroke = true,
+                                    }
+                                    new_strokes.extend(pieces.map(|piece| {
+                                        (Stroke::ShapeStroke(piece), chrono_comp.layer)
+                                    }));
                                     modified_keys.push(key);
                                 }
                             }
@@ -472,5 +485,111 @@ mod tests {
         assert_eq!(store.trashed(untouched), Some(false));
         // The scribble itself is left to the caller, which removes it.
         assert_eq!(store.trashed(scribble), Some(false));
+    }
+
+    fn insert_shape(store: &mut StrokeStore, shape: rnote_compose::Shape) -> StrokeKey {
+        let key = store.insert_stroke(
+            Stroke::ShapeStroke(crate::strokes::ShapeStroke::new(
+                shape,
+                Style::Smooth(SmoothOptions::default()),
+            )),
+            None,
+        );
+        store.update_geometry_for_stroke(key);
+        key
+    }
+
+    fn shapes(store: &StrokeStore) -> Vec<rnote_compose::Shape> {
+        store
+            .stroke_keys_unordered()
+            .into_iter()
+            .filter(|key| store.trashed(*key) == Some(false))
+            .filter_map(|key| match store.get_stroke_ref(key) {
+                Some(Stroke::ShapeStroke(shapestroke)) => Some(shapestroke.shape.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn viewport() -> Aabb {
+        Aabb::new(Vector2::new(-500.0, -500.0), Vector2::new(1000.0, 1000.0))
+    }
+
+    #[test]
+    fn erasing_the_middle_of_a_line_shape_splits_it() {
+        use rnote_compose::shapes::Line;
+        let mut store = StrokeStore::default();
+        insert_shape(
+            &mut store,
+            rnote_compose::Shape::Line(Line::new(Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0))),
+        );
+        let eraser = Aabb::new(Vector2::new(45.0, -5.0), Vector2::new(55.0, 5.0));
+
+        let _ = store.split_colliding_strokes(eraser, viewport(), &mut HashSet::new());
+
+        let mut ends = shapes(&store)
+            .into_iter()
+            .map(|shape| match shape {
+                rnote_compose::Shape::Line(line) => (line.start.x, line.end.x),
+                other => panic!("expected a line, got {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(ends.len(), 2);
+        assert!(ends[0].0 == 0.0 && (43.0..45.0).contains(&ends[0].1), "{ends:?}");
+        assert!((55.0..57.0).contains(&ends[1].0) && ends[1].1 == 100.0, "{ends:?}");
+    }
+
+    #[test]
+    fn erasing_a_corner_of_a_rectangle_leaves_one_open_outline() {
+        use rnote_compose::shapes::Rectangle;
+        let mut store = StrokeStore::default();
+        insert_shape(
+            &mut store,
+            rnote_compose::Shape::Rectangle(Rectangle::from_p2d_aabb(Aabb::new(
+                Vector2::new(0.0, 0.0),
+                Vector2::new(100.0, 50.0),
+            ))),
+        );
+        let eraser = Aabb::new(Vector2::new(90.0, 40.0), Vector2::new(110.0, 60.0));
+
+        let _ = store.split_colliding_strokes(eraser, viewport(), &mut HashSet::new());
+
+        let shapes = shapes(&store);
+        assert_eq!(shapes.len(), 1, "{shapes:?}");
+        let rnote_compose::Shape::Polyline(polyline) = &shapes[0] else {
+            panic!("expected a polyline, got {shapes:?}");
+        };
+        // The outline runs around the three untouched corners
+        let points = std::iter::once(polyline.start)
+            .chain(polyline.path.iter().copied())
+            .collect::<Vec<_>>();
+        for corner in [(0.0, 0.0), (100.0, 0.0), (0.0, 50.0)] {
+            assert!(
+                points.iter().any(|p| (p.x, p.y) == corner),
+                "{corner:?} missing in {points:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shape_the_eraser_misses_is_left_alone() {
+        use rnote_compose::shapes::Ellipse;
+        let mut store = StrokeStore::default();
+        let key = insert_shape(
+            &mut store,
+            rnote_compose::Shape::Ellipse(Ellipse {
+                radii: Vector2::new(50.0, 50.0),
+                affine: p2d::glamx::DAffine2::IDENTITY,
+            }),
+        );
+        // Inside the circle, away from its outline
+        let eraser = Aabb::new(Vector2::new(-5.0, -5.0), Vector2::new(5.0, 5.0));
+
+        let (modified, _) =
+            store.split_colliding_strokes(eraser, viewport(), &mut HashSet::new());
+
+        assert!(modified.is_empty());
+        assert_eq!(store.trashed(key), Some(false));
     }
 }
