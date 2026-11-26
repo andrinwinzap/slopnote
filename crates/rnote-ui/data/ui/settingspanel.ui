@@ -60,6 +60,12 @@
                       </object>
                     </child>
                     <child>
+                      <object class="AdwSwitchRow" id="general_restore_tabs_row">
+                        <property name="title" translatable="yes">Reopen Tabs on Start</property>
+                        <property name="subtitle" translatable="yes">Open the documents that were open when the app was last closed</property>
+                      </object>
+                    </child>
+                    <child>
                       <object class="AdwSwitchRow" id="general_hide_header_in_fullscreen_row">
                         <property name="title" translatable="yes">Hide Header Bar in Fullscreen</property>
                         <property name="subtitle" translatable="yes">Leave fullscreen with F11</property>

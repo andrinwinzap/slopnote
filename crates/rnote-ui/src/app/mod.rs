@@ -144,10 +144,20 @@ mod imp {
 
             appwindow.present();
 
+            // The tabs of the last session are reopened in the first window only.
+            let restore_tabs = self.obj().windows().len() == 1
+                && self
+                    .obj()
+                    .app_settings()
+                    .is_some_and(|settings| settings.boolean("restore-tabs"));
+
             glib::spawn_future_local(clone!(
                 #[weak]
                 appwindow,
                 async move {
+                    if restore_tabs {
+                        appwindow.restore_last_session_tabs().await;
+                    }
                     // Loading in input file in the first tab, if supplied.
                     if let Some(input_file) = input_file {
                         appwindow.open_file_w_dialogs(input_file, None, false).await;

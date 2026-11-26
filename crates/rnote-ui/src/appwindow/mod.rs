@@ -905,6 +905,30 @@ impl RnAppWindow {
         self.main_header().main_title().set_subtitle(&subtitle);
     }
 
+    /// Reopens the files that were open in tabs when the app was last closed.
+    /// Files that no longer exist are skipped.
+    pub(crate) async fn restore_last_session_tabs(&self) {
+        let Some(settings) = self.app().app_settings() else {
+            return;
+        };
+        let paths = settings.strv("last-session-tabs");
+        let selected_index = settings.uint("last-session-selected-tab") as usize;
+        let mut selected = None;
+        for (i, path) in paths.iter().enumerate() {
+            let file = gio::File::for_path(path.as_str());
+            if !file.query_exists(None::<&gio::Cancellable>) {
+                continue;
+            }
+            let wrapper = self.open_file_w_dialogs(file, None, true).await;
+            if i == selected_index {
+                selected = wrapper;
+            }
+        }
+        if let Some(page) = selected.map(|wrapper| self.overlays().tabview().page(&wrapper)) {
+            self.overlays().tabview().set_selected_page(&page);
+        }
+    }
+
     /// Open the file, with import dialogs when appropriate.
     ///
     /// When the file is a rnote save file, `rnote_file_new_tab` determines if a new tab is opened,

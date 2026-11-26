@@ -1,4 +1,5 @@
 // Imports
+use crate::RnCanvasWrapper;
 use crate::appwindow::RnAppWindow;
 use adw::{prelude::*, subclass::prelude::*};
 use gtk4::{gdk, glib, glib::clone};
@@ -100,6 +101,16 @@ impl RnAppWindow {
                     .sidebar()
                     .settings_panel()
                     .general_show_scrollbars_row(),
+                "active",
+            )
+            .get_no_changes()
+            .build();
+
+        // reopen the tabs of the last session on start
+        app_settings
+            .bind(
+                "restore-tabs",
+                &self.sidebar().settings_panel().general_restore_tabs_row(),
                 "active",
             )
             .get_no_changes()
@@ -545,6 +556,31 @@ impl RnAppWindow {
                 app_settings.set_int("window-width", self.width())?;
                 app_settings.set_int("window-height", self.height())?;
             }
+        }
+
+        {
+            // The files open in tabs, to reopen them on the next start
+            let tabs = self.tabs_snapshot();
+            let selected = self.overlays().tabview().selected_page();
+            let mut paths = Vec::new();
+            let mut selected_index = 0;
+            for page in tabs {
+                let Some(path) = page
+                    .child()
+                    .downcast::<RnCanvasWrapper>()
+                    .ok()
+                    .and_then(|wrapper| wrapper.canvas().output_file())
+                    .and_then(|file| file.path())
+                else {
+                    continue;
+                };
+                if selected.as_ref() == Some(&page) {
+                    selected_index = paths.len() as u32;
+                }
+                paths.push(path.to_string_lossy().into_owned());
+            }
+            app_settings.set_strv("last-session-tabs", paths)?;
+            app_settings.set_uint("last-session-selected-tab", selected_index)?;
         }
 
         {

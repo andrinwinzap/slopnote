@@ -44,6 +44,8 @@ mod imp {
         #[template_child]
         pub(crate) general_show_scrollbars_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub(crate) general_restore_tabs_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub(crate) general_hide_header_in_fullscreen_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub(crate) general_optimize_epd_row: TemplateChild<adw::SwitchRow>,
@@ -423,6 +425,10 @@ impl RnSettingsPanel {
 
     pub(crate) fn general_show_scrollbars_row(&self) -> adw::SwitchRow {
         self.imp().general_show_scrollbars_row.clone()
+    }
+
+    pub(crate) fn general_restore_tabs_row(&self) -> adw::SwitchRow {
+        self.imp().general_restore_tabs_row.clone()
     }
 
     pub(crate) fn general_hide_header_in_fullscreen_row(&self) -> adw::SwitchRow {
