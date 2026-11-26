@@ -664,8 +664,9 @@ impl ShapeStroke {
         {
             return ShapeErase::Miss;
         }
-        if self.axis_ticks.is_some() || self.axis_end.is_some() || self.style.fill_color().is_some()
-        {
+        // A fill that can't be seen (as the shaper's default fill) does not count
+        let filled = self.style.fill_color().is_some_and(|fill| fill.a > 0.0);
+        if self.axis_ticks.is_some() || self.axis_end.is_some() || filled {
             return ShapeErase::Whole;
         }
 

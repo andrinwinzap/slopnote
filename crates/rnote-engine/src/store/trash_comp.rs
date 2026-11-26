@@ -491,7 +491,11 @@ mod tests {
         let key = store.insert_stroke(
             Stroke::ShapeStroke(crate::strokes::ShapeStroke::new(
                 shape,
-                Style::Smooth(SmoothOptions::default()),
+                // The shaper's default: a fill that can't be seen
+                Style::Smooth(SmoothOptions {
+                    fill_color: Some(rnote_compose::Color::TRANSPARENT),
+                    ..Default::default()
+                }),
             )),
             None,
         );
