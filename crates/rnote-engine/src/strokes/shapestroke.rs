@@ -1,6 +1,7 @@
 // Imports
 use super::Content;
 use crate::{Drawable, strokes::content};
+use kurbo::{ParamCurve, ParamCurveArclen};
 use p2d::bounding_volume::{Aabb, BoundingVolume};
 use p2d::math::Vector2;
 use piet::TextLayout as _;
@@ -8,11 +9,10 @@ use piet::TextLayoutBuilder as _;
 use rnote_compose::Style;
 use rnote_compose::Transformable;
 use rnote_compose::ext::AabbExt;
-use kurbo::{ParamCurve, ParamCurveArclen};
 use rnote_compose::ext::Vector2Ext;
-use rnote_compose::shapes::{Arrow, CubicBezier, Line, Polyline, QuadraticBezier};
 use rnote_compose::shapes::Shape;
 use rnote_compose::shapes::Shapeable;
+use rnote_compose::shapes::{Arrow, CubicBezier, Line, Polyline, QuadraticBezier};
 use rnote_compose::style::Composer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -616,8 +616,9 @@ impl ShapeStroke {
             .collect()
     }
 
-    fn gen_hitboxes_int(&self) -> Vec<Aabb> {
-        let mut hitboxes = self.shape_hitboxes();
+    /// The hitboxes of the unit markings and the arrow head of a coordinate system axis.
+    fn marking_hitboxes(&self) -> Vec<Aabb> {
+        let mut hitboxes = vec![];
         if let (Some(ticks), Shape::Line(axis)) = (&self.axis_ticks, &self.shape) {
             hitboxes.extend(ticks.hitboxes(axis, self.style.stroke_width()));
         }
@@ -625,6 +626,41 @@ impl ShapeStroke {
             hitboxes.extend(end.hitboxes(axis, self.style.stroke_width()));
         }
         hitboxes
+    }
+
+    fn gen_hitboxes_int(&self) -> Vec<Aabb> {
+        let mut hitboxes = self.shape_hitboxes();
+        hitboxes.extend(self.marking_hitboxes());
+        hitboxes
+    }
+
+    /// Whether the eraser touches the shape as it is drawn: its outline with the stroke width, or
+    /// the unit markings of an axis.
+    ///
+    /// The hitboxes alone are not enough: they are upright boxes along the outline, which beside a
+    /// slanted outline reach out several units from it.
+    pub(crate) fn hit_by_eraser(&self, eraser_bounds: Aabb) -> bool {
+        self.outline_hit(eraser_bounds)
+            || self
+                .marking_hitboxes()
+                .iter()
+                .any(|hitbox| eraser_bounds.intersects(hitbox))
+    }
+
+    /// Whether the eraser touches the outline of the shape, with its stroke width.
+    fn outline_hit(&self, eraser_bounds: Aabb) -> bool {
+        let hit_bounds = eraser_bounds.loosened(self.style.stroke_width() * 0.5);
+        if !self
+            .shape_hitboxes()
+            .iter()
+            .any(|hitbox| hit_bounds.intersects(hitbox))
+        {
+            return false;
+        }
+        self.shape.outline_path().segments().any(|seg| {
+            let n = ((seg.arclen(0.1) / Self::ERASE_STEP).ceil() as usize).max(1);
+            (0..=n).any(|k| point_in(seg.eval(k as f64 / n as f64), &hit_bounds))
+        })
     }
 
     /// For an axis with unit markings, erase the ticks and numbers for which `hit` returns true.
@@ -656,14 +692,10 @@ impl ShapeStroke {
     ///
     /// Filled shapes and coordinate system axes are erased as a whole.
     pub(crate) fn erase_parts(&self, eraser_bounds: Aabb) -> ShapeErase {
-        let hit_bounds = eraser_bounds.loosened(self.style.stroke_width() * 0.5);
-        if !self
-            .shape_hitboxes()
-            .iter()
-            .any(|hitbox| hit_bounds.intersects(hitbox))
-        {
+        if !self.hit_by_eraser(eraser_bounds) {
             return ShapeErase::Miss;
         }
+        let hit_bounds = eraser_bounds.loosened(self.style.stroke_width() * 0.5);
         // A fill that can't be seen (as the shaper's default fill) does not count
         let filled = self.style.fill_color().is_some_and(|fill| fill.a > 0.0);
         if self.axis_ticks.is_some() || self.axis_end.is_some() || filled {
@@ -710,10 +742,7 @@ impl ShapeStroke {
             for k in 0..=n {
                 let t = k as f64 / n as f64;
                 let p = seg.eval(t);
-                let kept = !(p.x >= hit_bounds.mins[0]
-                    && p.x <= hit_bounds.maxs[0]
-                    && p.y >= hit_bounds.mins[1]
-                    && p.y <= hit_bounds.maxs[1]);
+                let kept = !point_in(p, &hit_bounds);
                 first_kept.get_or_insert(kept);
                 last_kept = kept;
                 if kept {
@@ -813,6 +842,11 @@ impl ShapeStroke {
         };
         Some(shape)
     }
+}
+
+/// Whether the point lies in the bounds, edges included.
+fn point_in(p: kurbo::Point, bounds: &Aabb) -> bool {
+    p.x >= bounds.mins[0] && p.x <= bounds.maxs[0] && p.y >= bounds.mins[1] && p.y <= bounds.maxs[1]
 }
 
 #[cfg(test)]

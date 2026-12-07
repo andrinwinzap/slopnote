@@ -152,7 +152,12 @@ impl StrokeStore {
                     && !trash_current_stroke
                 {
                     match stroke.as_ref() {
-                        Stroke::BrushStroke(_) | Stroke::ShapeStroke(_) => {
+                        Stroke::ShapeStroke(shapestroke) => {
+                            if eraser_bounds.intersects(&stroke.bounds()) {
+                                trash_current_stroke = shapestroke.hit_by_eraser(eraser_bounds);
+                            }
+                        }
+                        Stroke::BrushStroke(_) => {
                             // First check if eraser even intersects stroke bounds, avoiding unnecessary work
                             if eraser_bounds.intersects(&stroke.bounds()) {
                                 for hitbox in stroke.hitboxes().into_iter() {
@@ -540,8 +545,14 @@ mod tests {
             .collect::<Vec<_>>();
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(ends.len(), 2);
-        assert!(ends[0].0 == 0.0 && (43.0..45.0).contains(&ends[0].1), "{ends:?}");
-        assert!((55.0..57.0).contains(&ends[1].0) && ends[1].1 == 100.0, "{ends:?}");
+        assert!(
+            ends[0].0 == 0.0 && (43.0..45.0).contains(&ends[0].1),
+            "{ends:?}"
+        );
+        assert!(
+            (55.0..57.0).contains(&ends[1].0) && ends[1].1 == 100.0,
+            "{ends:?}"
+        );
     }
 
     #[test]
@@ -577,6 +588,55 @@ mod tests {
     }
 
     #[test]
+    fn a_slanted_rectangle_is_only_erased_on_its_outline() {
+        use rnote_compose::Transformable;
+        use rnote_compose::shapes::Rectangle;
+        let mut rectangle = Rectangle::from_p2d_aabb(Aabb::new(
+            Vector2::new(-50.0, -50.0),
+            Vector2::new(50.0, 50.0),
+        ));
+        // A diamond, with an edge from (0, -70.7) to (70.7, 0)
+        rectangle.rotate(std::f64::consts::FRAC_PI_4, Vector2::ZERO);
+        let mid = Vector2::new(35.36, -35.36);
+        let outward = Vector2::new(1.0, -1.0).normalize();
+        let eraser_at = |p: Vector2| Aabb::new(p - Vector2::splat(1.0), p + Vector2::splat(1.0));
+
+        for split in [false, true] {
+            let mut store = StrokeStore::default();
+            let key = insert_shape(
+                &mut store,
+                rnote_compose::Shape::Rectangle(rectangle.clone()),
+            );
+            let erase = |store: &mut StrokeStore, eraser: Aabb| {
+                if split {
+                    let _ = store.split_colliding_strokes(eraser, viewport(), &mut HashSet::new());
+                } else {
+                    let _ = store.trash_colliding_strokes(eraser, viewport(), &mut HashSet::new());
+                }
+            };
+
+            // Beside the edge, outside and inside the shape, all along it
+            let (a, b) = (Vector2::new(0.0, -70.71), Vector2::new(70.71, 0.0));
+            // Away from the corners, where the inner side comes close to the next edge
+            for i in 5..36 {
+                let along = a.lerp(b, i as f64 / 40.0);
+                erase(&mut store, eraser_at(along + outward * 6.0));
+                erase(&mut store, eraser_at(along - outward * 6.0));
+            }
+            assert_eq!(store.trashed(key), Some(false), "split: {split}");
+            assert_eq!(shapes(&store).len(), 1, "split: {split}");
+
+            // On the edge
+            erase(&mut store, eraser_at(mid));
+            assert!(
+                store.trashed(key) == Some(true)
+                    || !matches!(shapes(&store)[0], rnote_compose::Shape::Rectangle(_)),
+                "split: {split}"
+            );
+        }
+    }
+
+    #[test]
     fn a_shape_the_eraser_misses_is_left_alone() {
         use rnote_compose::shapes::Ellipse;
         let mut store = StrokeStore::default();
@@ -590,8 +650,7 @@ mod tests {
         // Inside the circle, away from its outline
         let eraser = Aabb::new(Vector2::new(-5.0, -5.0), Vector2::new(5.0, 5.0));
 
-        let (modified, _) =
-            store.split_colliding_strokes(eraser, viewport(), &mut HashSet::new());
+        let (modified, _) = store.split_colliding_strokes(eraser, viewport(), &mut HashSet::new());
 
         assert!(modified.is_empty());
         assert_eq!(store.trashed(key), Some(false));
