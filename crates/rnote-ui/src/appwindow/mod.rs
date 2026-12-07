@@ -367,11 +367,22 @@ impl RnAppWindow {
         swipe.connect_drag_begin(clone!(
             #[weak(rename_to=appwindow)]
             self,
-            move |swipe, _, y| {
+            move |swipe, x, y| {
                 let imp = appwindow.imp();
+                // Only a swipe that starts on the canvas: a button that lies along the top edge,
+                // e.g. in a side panel, has to keep getting its taps.
+                let on_canvas = || {
+                    appwindow
+                        .pick(x, y, gtk4::PickFlags::DEFAULT)
+                        .is_some_and(|widget| {
+                            widget.is::<RnCanvas>()
+                                || widget.ancestor(RnCanvas::static_type()).is_some()
+                        })
+                };
                 if appwindow.header_hidden_in_fullscreen()
                     && !imp.header_edge_revealed.get()
                     && y <= TOUCH_EDGE
+                    && on_canvas()
                 {
                     // Taken right away, before the canvas takes it for panning, and followed in
                     // drag_update to see whether it is a swipe down.
